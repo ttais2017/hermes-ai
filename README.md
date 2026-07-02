@@ -1,113 +1,83 @@
 # Hermes Agent AI on NVIDIA Brev
 
-Stack de inferencia con vLLM, una API FastAPI y un Swagger UI opcional. El
-modelo se ejecuta en la GPU NVIDIA; la API solo se publica en el puerto 8080.
+This project runs a small Hermes model through vLLM on an NVIDIA GPU and exposes it through a FastAPI gateway. Only the gateway port is published; vLLM remains on the private Compose network.
 
-> Si no tienes GPU ni Docker local, sigue directamente la guía completa
-> [DEPLOY_BREV.md](./DEPLOY_BREV.md). Todo se construye y valida en Brev.
+> The tool execution layer is currently a mock. It is not a production sandbox.
 
-## Requisitos
+## Services
 
-- Una GPU NVIDIA con al menos 8 GB de VRAM (12 GB recomendados).
-- Docker Engine, Docker Compose v2 y NVIDIA Container Toolkit. Las instancias
-  GPU de Brev ya los incluyen.
-- Un token de Hugging Face únicamente si el modelo elegido es privado o gated.
+- `vllm-server`: OpenAI-compatible GPU inference server.
+- `api-server`: FastAPI gateway on port `8080`.
+- `playground`: optional Swagger UI on port `3100` in the local Compose file.
 
-## Arranque
+## Requirements
+
+- Docker Engine and Docker Compose v2.
+- An NVIDIA GPU and NVIDIA Container Toolkit for the full stack.
+- At least 12 GB of VRAM is recommended for the default model.
+- A Hugging Face token only when the selected model is private or gated.
+
+## Local preparation
 
 ```bash
 cp .env.example .env
-# Edita .env; no lo subas al repositorio.
-docker compose config
-docker compose up --build -d
-docker compose ps
-docker compose logs -f vllm-server
+docker compose config --quiet
+docker compose build api-server
 ```
 
-El primer arranque puede tardar varios minutos mientras se descarga el modelo.
-Cuando la API esté sana:
+On a local NVIDIA machine, start and verify the complete stack:
 
 ```bash
+docker compose up -d
+docker compose ps
+docker compose logs -f vllm-server
 curl http://localhost:8080/health
+```
+
+Run a request after vLLM reports healthy:
+
+```bash
 curl -X POST http://localhost:8080/v1/agent/run \
   -H 'Content-Type: application/json' \
-  -d '{"prompt":"Hola, ¿qué eres?","temperature":0.2}'
+  -d '{"prompt":"Reply with: deployment successful","temperature":0.2}'
 ```
 
-Para arrancar también Swagger UI:
+The optional playground is started with:
 
 ```bash
-docker compose --profile playground up --build -d
+docker compose --profile playground up -d
 ```
 
-- API/OpenAPI: `http://localhost:8080/docs`
-- Swagger UI opcional: `http://localhost:3100`
+## NVIDIA Brev deployment
 
-## Despliegue en NVIDIA Brev
+Use [DEPLOY_BREV.md](./DEPLOY_BREV.md) for both supported paths:
 
-### Opción recomendada: instancia GPU + repositorio
+1. Run the source-based Compose stack in a Brev GPU instance.
+2. Publish the API image locally and use the image-only `docker-compose.brev.yml` in Brev Docker Compose Mode.
 
-Instala el CLI en Linux o WSL, inicia sesión y crea una instancia. El filtro de
-VRAM permite que Brev elija una oferta disponible sin depender de un nombre de
-instancia concreto:
+## Configuration
 
-```bash
-brev login
-brev create hermes-ai --min-vram 12 --min-disk 100
-brev shell hermes-ai
-```
+Copy `.env.example` to `.env` and adjust values there. Never commit `.env`.
 
-Dentro de la instancia:
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| `API_IMAGE` | API image name/tag | `hermes-agent-api:local` |
+| `MODEL_NAME` | Hugging Face model ID | `noxneural/Hermes-3-Llama-3.2-3B-awq-4-bit` |
+| `VLLM_IMAGE` | vLLM server image | `vllm/vllm-openai:v0.6.5` |
+| `HF_TOKEN` | Hugging Face access token | empty |
+| `GPU_COUNT` | GPUs reserved by Compose | `1` |
+| `GPU_MEMORY_UTILIZATION` | Fraction of GPU memory vLLM may use | `0.90` |
+| `MAX_MODEL_LEN` | Maximum context length | `4096` |
+| `API_PORT` | Published gateway port | `8080` |
 
-```bash
-cd /home/ubuntu/workspace
-git clone <URL-DEL-REPOSITORIO> hermes-agenten-ai
-cd hermes-agenten-ai
-cp .env.example .env
-# Si hace falta, añade HF_TOKEN al .env con un editor.
-docker compose config
-docker compose up --build -d
-docker compose ps
-```
-
-Desde tu equipo, publica la API mediante un túnel SSH administrado por Brev:
-
-```bash
-brev port-forward hermes-ai --port 8080:8080
-```
-
-No es necesario abrir vLLM (8000) a Internet: la API accede a él por la red
-interna de Compose.
-
-### Opción Brev Console: Docker Compose Mode
-
-En la consola selecciona **+ New → Docker Compose Mode** y proporciona este
-`docker-compose.yml` por upload o URL. Ten presente que este Compose construye
-la API desde el `Dockerfile` del repositorio. Si la consola solo recibe el YAML
-y no el contexto completo, usa la opción recomendada anterior o publica la
-imagen de la API en un registry y reemplaza `build:` por `image:`.
-
-Configura `HF_TOKEN` como variable secreta si el modelo lo necesita, selecciona
-una GPU con VRAM suficiente y desactiva JupyterLab para evitar puertos/servicios
-innecesarios.
-
-## Operación
+## Operations
 
 ```bash
 docker compose ps
-docker compose logs -f api-server
-docker compose logs -f vllm-server
-docker compose down                 # conserva la caché del modelo
-docker compose down --volumes       # también elimina la caché
+docker compose logs --tail=200 vllm-server
+docker compose logs --tail=200 api-server
+docker compose down            # preserves the model cache
+docker compose down --volumes  # also removes the model cache
 ```
 
-Si falta memoria, baja `GPU_MEMORY_UTILIZATION`, `MAX_MODEL_LEN` o usa un modelo
-más pequeño. `GPU_MEMORY_UTILIZATION` es una fracción (por ejemplo `0.80`), no
-un porcentaje entero.
-
-## Seguridad
-
-- `.env` está excluido tanto de Git como del contexto de build.
-- No expongas el puerto 8000 de vLLM públicamente.
-- Para un servicio público, coloca autenticación y TLS delante del puerto 8080.
-- `execute_in_sandbox` es actualmente una simulación, no un sandbox real.
+For a public deployment, place TLS and authentication in front of port `8080`. Do not publish vLLM port `8000` directly.

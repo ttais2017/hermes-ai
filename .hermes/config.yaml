@@ -1,0 +1,6 @@
+mcp_servers:
+  secure_storage:
+    command: "npx"
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/app/sandbox_workspace"]
+    tools:
+      include: [read_file, list_directory]  # Excludes write_file and delete_file explicitly

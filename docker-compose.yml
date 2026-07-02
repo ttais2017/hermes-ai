@@ -1,0 +1,79 @@
+services:
+  vllm-server:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.6.5}
+    restart: unless-stopped
+    environment:
+      HUGGING_FACE_HUB_TOKEN: ${HF_TOKEN:-}
+      HF_TOKEN: ${HF_TOKEN:-}
+      VLLM_LOGGING_LEVEL: ${VLLM_LOGGING_LEVEL:-INFO}
+    volumes:
+      - huggingface-cache:/root/.cache/huggingface
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: ${GPU_COUNT:-1}
+              capabilities: [gpu]
+    command:
+      - --model
+      - ${MODEL_NAME:-noxneural/Hermes-3-Llama-3.2-3B-awq-4-bit}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --gpu-memory-utilization
+      - ${GPU_MEMORY_UTILIZATION:-0.90}
+      - --max-model-len
+      - ${MAX_MODEL_LEN:-4096}
+      - --dtype
+      - auto
+      - --enable-prefix-caching
+      - --quantization
+      - auto
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      retries: 40
+      start_period: 5m
+
+  api-server:
+    image: ${API_IMAGE:-hermes-agent-api:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${API_PORT:-8080}:8080"
+    environment:
+      VLLM_ENDPOINT_URL: http://vllm-server:8000/v1
+      MODEL_NAME: ${MODEL_NAME:-noxneural/Hermes-3-Llama-3.2-3B-awq-4-bit}
+      API_PORT: "8080"
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./sandbox_workspace:/app/sandbox_workspace:rw
+    depends_on:
+      vllm-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health', timeout=5)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  playground:
+    image: swaggerapi/swagger-ui:v5.17.14
+    restart: unless-stopped
+    profiles: ["playground"]
+    ports:
+      - "${PLAYGROUND_PORT:-3100}:8080"
+    environment:
+      SWAGGER_JSON_URL: http://localhost:${API_PORT:-8080}/openapi.json
+    depends_on:
+      api-server:
+        condition: service_healthy
+
+volumes:
+  huggingface-cache:
